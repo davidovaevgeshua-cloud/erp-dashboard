@@ -99,6 +99,28 @@ PE_BENCH = 6.2  # средний P/E 2016-2018
 MSK = dt.timezone(dt.timedelta(hours=3))
 ISS = "https://iss.moex.com/iss"
 HEADERS = {"User-Agent": "Mozilla/5.0 (erp-dashboard)"}
+
+# С ноября 2026 iss.moex.com работает на TLS-сертификате НУЦ Минцифры
+# (Russian Trusted Root CA), которого нет в стандартном наборе certifi.
+# Собираем бандл «certifi + корневые сертификаты Минцифры»: проверка TLS
+# не отключается, просто к стандартным корням добавляются российские.
+RU_CA = os.path.join(BASE, "certs", "russian_trusted_ca.pem")
+
+
+def _ca_bundle():
+    if not os.path.exists(RU_CA):
+        return True
+    import certifi
+    import tempfile
+    path = os.path.join(tempfile.gettempdir(), "erp_dashboard_ca_bundle.pem")
+    with open(certifi.where(), encoding="utf-8") as a, open(RU_CA, encoding="utf-8") as b:
+        pem = a.read().rstrip("\n") + "\n" + b.read().strip() + "\n"
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(pem)
+    return path
+
+
+VERIFY = _ca_bundle()
 TIMEOUT = 45
 RETRIES = 5
 
@@ -147,7 +169,7 @@ def _iss_get(url: str, params: dict) -> dict:
     last = None
     for attempt in range(RETRIES):
         try:
-            r = requests.get(url, params=params, headers=HEADERS, timeout=TIMEOUT)
+            r = requests.get(url, params=params, headers=HEADERS, timeout=TIMEOUT, verify=VERIFY)
             r.raise_for_status()
             return r.json()
         except Exception as exc:  # noqa: BLE001
