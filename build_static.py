@@ -63,6 +63,10 @@ median_cfg = json.dumps([
      "v": [round(v, 6) for v in daily["pe"]],
      "base": f'<span style="color:{core.COL_MED}">···· Средний P/E '
              f'2016–2018: {core.PE_BENCH}</span>'},
+    {"id": "dy_daily", "suffix": "%",
+     "t": [int(t.timestamp() * 1000) for t in figs["dy"]["date"]],
+     "v": [round(v * 100, 6) for v in figs["dy"]["dy"]],
+     "base": core.dy_base_label(float((figs["dy"]["dy"] * 100).mean()))},
 ], ensure_ascii=False)
 
 with open(os.path.join(BASE, "median_range.js"), encoding="utf-8") as f:
@@ -78,12 +82,21 @@ eps_line = ("EPS<sub>12м</sub> — прогноз на 12 месяцев впе
             + ", ".join(f"{y} — {v}" for y, v in _fc["values"].items())
             + f"; EPS<sub>12м</sub> на последнюю дату — {core.eps_for(last_date.date()):.0f}.")
 
+_dps = core.current_dps_forecast()
+dy_last = figs["dy"].iloc[-1]
+dps_line = ("Дивидендная доходность NTM = DPS<sub>12м</sub> / IMOEX, где DPS<sub>12м</sub> — "
+            "прогноз дивиденда на акцию индекса на 12 месяцев вперёд, взвешенный по доле "
+            "оставшихся дней года, как и EPS<sub>12м</sub>. Прогноз DPS: "
+            + ", ".join(f"{y} — {v}" for y, v in _dps["values"].items())
+            + f"; DPS<sub>12м</sub> на последнюю дату — {dy_last['dps_fwd']:.0f}.")
+
 
 cards = [
     ("ERP на последнюю дату", f"{last['erp']*100:.2f}%"),
     ("P/E индекса", f"{last['pe']:.2f}"),
     ("IMOEX", f"{last['imoex']:,.0f}".replace(",", " ")),
     ("ОФЗ 5Y", f"{last['ofz5y']:.2f}%"),
+    ("Дивдоходность NTM", f"{dy_last['dy']*100:.2f}%"),
 ]
 cards_html = "".join(
     f'<div class="card"><div class="card-label">{k}</div>'
@@ -153,7 +166,17 @@ html = f"""<!DOCTYPE html>
   </section>
 
   <section>
-    <h2>Раздел 3. Совмещённая динамика</h2>
+    <h2>Раздел 3. Дивидендная доходность NTM</h2>
+    <p class="sub">{dps_line}</p>
+    {div(figs['dy_daily'], div_id='dy_daily')}
+    <p class="note">Ряд начинается с {figs["dy"]["date"].min():%d.%m.%Y} и строится по дневным закрытиям IMOEX.
+       Истории ревизий прогноза DPS нет, поэтому текущий прогноз применяется ко всему ряду.
+       Красная пунктирная линия — среднее с начала 2026 года; тёмная штрихпунктирная —
+       медиана выбранного диапазона.</p>
+  </section>
+
+  <section>
+    <h2>Раздел 4. Совмещённая динамика</h2>
     <p class="sub">Три синхронизированные панели с 2025 года: индекс, безрисковая ставка
        и премия за риск. Подсказка показывает все три значения на одну дату.</p>
     {div(figs['combined'])}

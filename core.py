@@ -32,40 +32,51 @@ EPS_REVISIONS = [
     ("2026-06-26", {2025: 620, 2026: 590, 2027: 615, 2028: 745}),  # таблица в ERP.xlsx
     ("2026-09-24", {2026: 595, 2027: 615, 2028: 745}),
     ("2026-10-01", {2026: 770, 2027: 670, 2028: 705}),
+    ("2026-11-25", {2026: 750, 2027: 670, 2028: 705}),
 ]
+
+# Прогноз дивиденда на акцию (DPS) индекса Мосбиржи, пункты индекса.
+# Тот же формат ревизий, что у EPS. Истории ревизий DPS нет, поэтому первый
+# прогноз применяется ко всему ряду с начала 2026 года.
+DPS_REVISIONS = [
+    ("2026-01-01", {2026: 275, 2027: 305, 2028: 235}),
+]
+DY_START = "2026-01-01"  # начало ряда дивидендной доходности
 
 
 def _iso(d) -> str:
     return (d.isoformat() if hasattr(d, "isoformat") else str(d))[:10]
 
 
-def _active_rev(iso: str) -> tuple[str, dict]:
-    rev = EPS_REVISIONS[0]
-    for r in EPS_REVISIONS:
+def _active_rev(iso: str, revs=None) -> tuple[str, dict]:
+    revs = EPS_REVISIONS if revs is None else revs
+    rev = revs[0]
+    for r in revs:
         if r[0] <= iso:
             rev = r
     return rev
 
 
-def eps_year(d, year: int) -> float:
+def eps_year(d, year: int, revs=None) -> float:
     """Прогноз EPS на календарный год year, известный на дату d.
 
     Значение "*" трактуется как прогноз на год даты наблюдения. Если в действующей
     ревизии нет прогноза на year, берётся ближайшая более поздняя ревизия, где он есть:
     с явным значением year или со значением "*", действующим в году year.
     """
+    revs = EPS_REVISIONS if revs is None else revs
     iso = _iso(d)
-    idx = EPS_REVISIONS.index(_active_rev(iso))
-    start, rev = EPS_REVISIONS[idx]
+    idx = revs.index(_active_rev(iso, revs))
+    start, rev = revs[idx]
     if year in rev:
         return float(rev[year])
     if "*" in rev and year == int(iso[:4]):
         return float(rev["*"])
-    for j in range(idx, len(EPS_REVISIONS)):
-        s_j, r_j = EPS_REVISIONS[j]
+    for j in range(idx, len(revs)):
+        s_j, r_j = revs[j]
         if year in r_j:
             return float(r_j[year])
-        nxt = EPS_REVISIONS[j + 1][0] if j + 1 < len(EPS_REVISIONS) else "9999-12-31"
+        nxt = revs[j + 1][0] if j + 1 < len(revs) else "9999-12-31"
         if "*" in r_j and int(s_j[:4]) <= year and nxt > f"{year}-01-01":
             return float(r_j["*"])
     # нет данных на этот год — последний известный прогноз на ближайший год
@@ -73,6 +84,32 @@ def eps_year(d, year: int) -> float:
     if years:
         return float(rev[max((y for y in years if y <= year), default=years[0])])
     return float(rev["*"])
+
+
+def _ntm(d, revs) -> float:
+    day = dt.date.fromisoformat(_iso(d))
+    y = day.year
+    ndays = (dt.date(y + 1, 1, 1) - dt.date(y, 1, 1)).days
+    w = (dt.date(y + 1, 1, 1) - day).days / ndays
+    return w * eps_year(day, y, revs) + (1 - w) * eps_year(day, y + 1, revs)
+
+
+def dps_for(d) -> float:
+    """DPS на 12 месяцев вперёд — та же схема взвешивания, что у EPS."""
+    return _ntm(d, DPS_REVISIONS)
+
+
+def current_dps_forecast() -> dict:
+    start, values = DPS_REVISIONS[-1]
+    return {"from": start, "values": values}
+
+
+def add_dividend_yield(df: pd.DataFrame) -> pd.DataFrame:
+    """Ряд с DY_START: DPS NTM и дивидендная доходность NTM = DPS NTM / IMOEX."""
+    d = df[df["date"] >= DY_START].copy()
+    d["dps_fwd"] = [dps_for(x.date()) for x in d["date"]]
+    d["dy"] = d["dps_fwd"] / d["imoex"]
+    return d.reset_index(drop=True)
 
 
 def eps_for(d) -> float:
@@ -313,9 +350,26 @@ def repair_daily(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     return df, fixed + len(drop)
 
 
+def apply_eps_revisions(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """Пересчитывает EPS/ERP/P/E в уже сохранённых днях, если ревизия EPS изменилась."""
+    eps = df["date"].map(lambda x: eps_for(x.date()))
+    idx = df.index[(df["eps_fwd"] - eps).abs() > 1e-9]
+    if len(idx) == 0:
+        return df, 0
+    df.loc[idx, "eps_fwd"] = eps[idx]
+    df.loc[idx, "coe"] = df.loc[idx, "eps_fwd"] / df.loc[idx, "imoex"]
+    df.loc[idx, "erp"] = df.loc[idx, "coe"] - df.loc[idx, "ofz5y"] / 100.0
+    df.loc[idx, "pe"] = df.loc[idx, "imoex"] / df.loc[idx, "eps_fwd"]
+    df.to_csv(DAILY_CSV, index=False)
+    rebuild_bars(df)
+    return df, len(idx)
+
+
 def update_from_moex(df: pd.DataFrame) -> tuple[pd.DataFrame, str]:
     """Догружает новые дни и переписывает текущий торговый день внутри сессии."""
     df, repaired = repair_daily(df)
+    df, revised = apply_eps_revisions(df)
+    repaired += revised
     last = df["date"].max().date()
     today = dt.datetime.now(MSK).date()
     # старт с последней сохранённой даты включительно — чтобы обновить незакрытый день
@@ -451,6 +505,41 @@ def fig_daily_pe(df: pd.DataFrame) -> go.Figure:
     return fig
 
 
+COL_DY = "#0891b2"
+
+
+def fig_daily_dy(dy: pd.DataFrame) -> go.Figure:
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=dy["date"], y=dy["dy"] * 100, mode="lines", name="Дивдоходность NTM",
+        line=dict(color=COL_DY, width=2),
+        customdata=np.c_[dy["dps_fwd"], dy["imoex"]],
+        hovertemplate=("%{x|%d.%m.%Y}<br>Дивдоходность NTM: %{y:.2f}%"
+                       "<br>DPS NTM: %{customdata[0]:.0f}<br>IMOEX: %{customdata[1]:.0f}"
+                       "<extra></extra>")))
+    mean_v = float((dy["dy"] * 100).mean())
+    fig.add_hline(y=mean_v, line=dict(color=COL_MEAN, width=1.2, dash="dash"))
+    med_all = float((dy["dy"] * 100).median())
+    fig.add_hline(y=med_all, line=dict(color=COL_DYN, width=1.4, dash="dashdot"))
+    fig.update_layout(
+        **LAYOUT,
+        title=dict(text="Дивидендная доходность индекса Мосбиржи NTM с начала 2026 года, %",
+                   x=0.01, font=dict(size=18)),
+        xaxis=dict(rangeslider=dict(visible=True, thickness=0.08),
+                   rangeselector=RANGE_BUTTONS, type="date"),
+        yaxis=dict(title="Дивдоходность, %", ticksuffix="%"),
+        height=520, showlegend=False)
+    fig.add_annotation(x=0.01, y=-0.30, xref="paper", yref="paper", showarrow=False,
+                       align="left", font=dict(size=11),
+                       text=legend_text(dy_base_label(mean_v), f"{med_all:.2f}%", len(dy)))
+    return fig
+
+
+def dy_base_label(mean_v: float) -> str:
+    return (f'<span style="color:{COL_MEAN}">— — Среднее с начала 2026: '
+            f'{mean_v:.2f}%</span>')
+
+
 def hist_mean_erp() -> float:
     """Среднее ERP по завершённым годам, % — та же база, что у столбчатого графика."""
     return _bar_stats(pd.read_csv(ERP_Q_CSV), "erp")[0] * 100
@@ -541,6 +630,7 @@ def build_figures():
     daily = load_daily()
     erp_bars = load_bars(ERP_Q_CSV, "erp")
     pe_bars = load_bars(PE_Q_CSV, "pe")
+    dy = add_dividend_yield(daily)
     return dict(
         daily=daily,
         erp_daily=fig_daily_erp(daily),
@@ -548,4 +638,6 @@ def build_figures():
         pe_daily=fig_daily_pe(daily),
         pe_bar=fig_bar(pe_bars, "pe", "P/E: годы, кварталы 2026 и текущее значение", False),
         combined=fig_combined(daily),
+        dy=dy,
+        dy_daily=fig_daily_dy(dy),
     )
