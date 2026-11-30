@@ -41,7 +41,7 @@ last_date = daily["date"].max()
 
 MSK = dt.timezone(dt.timedelta(hours=3))
 built_at = dt.datetime.now(dt.timezone.utc).astimezone(MSK)
-SCHEDULE = "каждые 2 часа в торговые часы, 9:50–19:30 МСК, по будням"
+SCHEDULE = "ежечасно 10:23–19:23 МСК и после закрытия сессии, по будням; GitHub может задерживать запуски"
 
 CFG = {"displaylogo": False, "responsive": True,
        "modeBarButtonsToRemove": ["lasso2d", "select2d"]}
